@@ -72,9 +72,10 @@ def hybrid_retrieve(query: str, k: int = 12) -> list[Document]:
     semantic = store.similarity_search(query, k=k)
 
     combined = {}
-    for rank, doc in enumerate(keyword_ranked):
-        combined[(doc.page_content, str(doc.metadata))] = candidates[doc]
-    for rank, doc in enumerate(semantic):
+    for doc_index in keyword_ranked:
+        doc = candidates[doc_index]
+        combined[(doc.page_content, str(doc.metadata))] = doc
+    for doc in semantic:
         combined.setdefault((doc.page_content, str(doc.metadata)), doc)
 
     return list(combined.values())[:k * 2]
@@ -92,6 +93,30 @@ def rerank(query: str, documents: list[Document], top_n: int = 3) -> list[Docume
     return [doc for doc, _ in ranked[:top_n]]
 
 
+def format_snippet(text: str, query: str, limit: int = 700) -> str:
+    """Return a compact, query-focused excerpt so retrieval is useful without an LLM."""
+    clean = " ".join(text.split())
+    if len(clean) <= limit:
+        return clean
+
+    words = set(tokenize(query))
+    sentences = re.split(r"(?<=[.!?])\s+", clean)
+    selected = []
+    used = 0
+
+    for sentence in sentences:
+        sentence_tokens = set(tokenize(sentence))
+        if words and sentence_tokens & words:
+            if used + len(sentence) <= limit:
+                selected.append(sentence)
+                used += len(sentence) + 1
+
+    if not selected:
+        return clean[:limit].rsplit(" ", 1)[0] + "..."
+
+    return " ".join(selected)[:limit].rsplit(" ", 1)[0] + "..."
+
+
 def generate_answer(query: str) -> dict:
     retrieved = hybrid_retrieve(query)
     relevant = rerank(query, retrieved)
@@ -102,13 +127,13 @@ def generate_answer(query: str) -> dict:
             "sources": [],
         }
 
-    context_parts = []
     sources = []
+    context_parts = []
     for index, doc in enumerate(relevant, start=1):
         name = doc.metadata.get("document_name") or doc.metadata.get("source") or "Unknown document"
         page = doc.metadata.get("page", doc.metadata.get("page_number"))
         page_label = str(int(page) + 1) if isinstance(page, (int, float)) else str(page or "unknown")
-        snippet = doc.page_content.strip()
+        snippet = format_snippet(doc.page_content, query)
         context_parts.append(f"[Source {index}: {name}, page {page_label}]\n{snippet}")
         sources.append({"document": name, "page": page_label, "snippet": snippet})
 
@@ -117,15 +142,35 @@ If the answer is not in the context, state exactly: 'I do not have enough inform
 Always cite the document name and page number for factual claims.
 Do not invent or use information outside the retrieved context."""
 
+    api_key = os.getenv("OPENAI_API_KEY", "").strip()
+
+    # The public interface can work without an individual API key.  The
+    # application owner supplies one server-side key, while users can still
+    # retrieve and read source excerpts when no key is configured.
+    if not api_key:
+        return {
+            "answer": "No AI server key is configured. Showing the most relevant document excerpts instead:",
+            "sources": sources,
+            "llm_configured": False,
+        }
+
     llm = ChatOpenAI(
         model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
         temperature=0,
-        api_key=os.getenv("OPENAI_API_KEY"),
+        api_key=api_key,
     )
 
-    response = llm.invoke([
-        ("system", system_prompt),
-        ("human", f"Context:\n{'\n\n'.join(context_parts)}\n\nQuestion: {query}"),
-    ])
-
-    return {"answer": response.content, "sources": sources}
+    try:
+        response = llm.invoke([
+            ("system", system_prompt),
+            ("human", f"Context:\n{'\n\n'.join(context_parts)}\n\nQuestion: {query}"),
+        ])
+        return {"answer": response.content, "sources": sources, "llm_configured": True}
+    except Exception as exc:
+        # A bad or expired server key must not break the interface.
+        return {
+            "answer": "The AI service is temporarily unavailable. Showing the most relevant document excerpts instead:",
+            "sources": sources,
+            "llm_configured": False,
+            "error": str(exc),
+        }
