@@ -1,60 +1,79 @@
+import hashlib
+import hmac
+import json
 import os
+import tempfile
+from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi import FastAPI, File, HTTPException, UploadFile, Depends
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel
+from langchain_chroma import Chroma
+from backend.ingest import PyPDFLoader, RecursiveCharacterTextSplitter
+from backend.rag_pipeline import get_embeddings, generate_answer
 
-from backend.ingest import ingest_pdf, ingest_directory
-from backend.rag_pipeline import add_documents, generate_answer
+app = FastAPI(title="Document Intelligence")
+bearer = HTTPBearer(auto_error=False)
 
-app = FastAPI(title="RAG Document Assistant", version="1.0.0")
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[origin.strip() for origin in os.getenv("ALLOWED_ORIGINS", "*").split(",")],
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+def owner(credentials: HTTPAuthorizationCredentials | None = Depends(bearer)):
+    try:
+        keys = json.loads(os.getenv("WORKSPACE_KEYS", "{}"))
+    except ValueError:
+        raise HTTPException(503, "Authentication configuration invalid")
+    if credentials and isinstance(keys, dict):
+        for name, key in keys.items():
+            if isinstance(key, str) and len(key) >= 32 and hmac.compare_digest(key.encode(), credentials.credentials.encode()):
+                return hashlib.sha256(name.encode()).hexdigest()
+    raise HTTPException(401, "Invalid workspace credentials")
 
+def workspace_store(identity):
+    return Chroma(collection_name="workspace_"+identity[:48], embedding_function=get_embeddings(), persist_directory=os.getenv("CHROMA_PATH", "./chroma_db"))
 
 class AskRequest(BaseModel):
     query: str
-
-
-@app.on_event("startup")
-def load_existing_documents():
-    add_documents(ingest_directory())
-
 
 @app.get("/health")
 def health():
     return {"status": "ok"}
 
+@app.get("/documents")
+def documents(identity: str = Depends(owner)):
+    result = workspace_store(identity).get(include=["metadatas"])
+    counts = {}
+    for meta in result.get("metadatas") or []:
+        name = (meta or {}).get("document_name", "Unknown")
+        counts[name] = counts.get(name, 0) + 1
+    return {"documents": [{"name": name, "chunks": count} for name, count in counts.items()]}
 
 @app.post("/upload")
-async def upload_pdf(file: UploadFile = File(...)):
-    if not file.filename or not file.filename.lower().endswith(".pdf"):
-        raise HTTPException(status_code=400, detail="Only PDF files are supported.")
-
-    _, uploaded_chunks = ingest_pdf(file)
-    from backend.ingest import PyPDFLoader, RecursiveCharacterTextSplitter
-    from pathlib import Path
-
-    pdf_path = Path(os.getenv("DATA_PATH", "./data")) / Path(file.filename).name
-    chunks = RecursiveCharacterTextSplitter(chunk_size=700, chunk_overlap=100).split_documents(
-        PyPDFLoader(str(pdf_path)).load()
-    )
-    for chunk in chunks:
-        chunk.metadata["source"] = pdf_path.name
-        chunk.metadata["document_name"] = pdf_path.name
-
-    indexed = add_documents(chunks)
-    return {"filename": pdf_path.name, "chunks_uploaded": uploaded_chunks, "chunks_indexed": indexed}
-
+def upload(file: UploadFile = File(...), identity: str = Depends(owner)):
+    name = Path(file.filename or "").name
+    if not name.lower().endswith(".pdf"):
+        raise HTTPException(400, "Only PDFs are supported")
+    data = file.file.read(20*1024*1024+1)
+    if len(data)>20*1024*1024:
+        raise HTTPException(413, "Maximum PDF size is 20 MB")
+    if not data.startswith(b"%PDF-"):
+        raise HTTPException(400, "Invalid PDF signature")
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/"upload.pdf"
+            path.write_bytes(data)
+            chunks = RecursiveCharacterTextSplitter(chunk_size=700, chunk_overlap=100).split_documents(PyPDFLoader(str(path)).load())
+    except Exception:
+        raise HTTPException(422, "Unable to read PDF")
+    chunks = [c for c in chunks if c.page_content.strip()]
+    if not chunks:
+        raise HTTPException(422, "No readable text found")
+    digest = hashlib.sha256(data).hexdigest()
+    for c in chunks:
+        c.metadata = {"document_name":name,"source":name,"page":c.metadata.get("page",0)}
+    workspace_store(identity).add_documents(chunks, ids=[digest+"-"+str(i) for i in range(len(chunks))])
+    return {"filename":name,"chunks_indexed":len(chunks)}
 
 @app.post("/ask")
-def ask(request: AskRequest):
+def ask(request: AskRequest, identity: str = Depends(owner)):
     query = request.query.strip()
-    if not query:
-        raise HTTPException(status_code=400, detail="Query cannot be empty.")
-    return generate_answer(query)
+    if not query or len(query)>4000:
+        raise HTTPException(400, "Invalid query length")
+    return generate_answer(query, store=workspace_store(identity))
