@@ -49,9 +49,9 @@ def tokenize(text: str) -> list[str]:
     return re.findall(r"[\w]+", text.lower())
 
 
-def hybrid_retrieve(query: str, k: int = 12) -> list[Document]:
+def hybrid_retrieve(query: str, k: int = 12, store=None) -> list[Document]:
     """Combine Chroma semantic search with BM25 keyword search."""
-    store = get_vector_store()
+    store = store if store is not None else get_vector_store()
     try:
         collection = store._collection
         corpus = collection.get(include=["documents", "metadatas"])
@@ -93,8 +93,8 @@ def rerank(query: str, documents: list[Document], top_n: int = 3) -> list[Docume
     return [doc for doc, _ in ranked[:top_n]]
 
 
-def generate_answer(query: str) -> dict:
-    retrieved = hybrid_retrieve(query)
+def generate_answer(query: str, store=None) -> dict:
+    retrieved = hybrid_retrieve(query, store=store)
     relevant = rerank(query, retrieved)
 
     if not relevant:
