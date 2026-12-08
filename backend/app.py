@@ -17,7 +17,12 @@ bearer = HTTPBearer(auto_error=False)
 
 def owner(credentials: HTTPAuthorizationCredentials | None = Depends(bearer)):
     try:
-        keys = json.loads(os.getenv("WORKSPACE_KEYS", "{}"))
+        raw = os.getenv("WORKSPACE_KEYS", "{}").strip()
+        keys = json.loads(raw)
+        if isinstance(keys, str):
+            keys = json.loads(keys)
+        if not isinstance(keys, dict):
+            raise ValueError("Expected workspace mapping")
     except ValueError:
         raise HTTPException(503, "Authentication configuration invalid")
     if credentials and isinstance(keys, dict):
