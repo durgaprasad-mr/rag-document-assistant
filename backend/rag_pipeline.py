@@ -72,8 +72,9 @@ def hybrid_retrieve(query: str, k: int = 12) -> list[Document]:
     semantic = store.similarity_search(query, k=k)
 
     combined = {}
-    for rank, doc in enumerate(keyword_ranked):
-        combined[(doc.page_content, str(doc.metadata))] = candidates[doc]
+    for index in keyword_ranked:
+        doc = candidates[index]
+        combined[(doc.page_content, str(doc.metadata))] = doc
     for rank, doc in enumerate(semantic):
         combined.setdefault((doc.page_content, str(doc.metadata)), doc)
 
@@ -123,9 +124,10 @@ Do not invent or use information outside the retrieved context."""
         api_key=os.getenv("OPENAI_API_KEY"),
     )
 
+    context = "\n\n".join(context_parts)
     response = llm.invoke([
         ("system", system_prompt),
-        ("human", f"Context:\n{'\n\n'.join(context_parts)}\n\nQuestion: {query}"),
+        ("human", f"Context:\n{context}\n\nQuestion: {query}"),
     ])
 
     return {"answer": response.content, "sources": sources}
