@@ -4,7 +4,6 @@ import re
 from dotenv import load_dotenv
 from langchain_chroma import Chroma
 from langchain_huggingface import HuggingFaceEmbeddings
-from langchain_openai import ChatOpenAI
 from langchain_core.documents import Document
 from rank_bm25 import BM25Okapi
 from sentence_transformers import CrossEncoder
@@ -93,41 +92,51 @@ def rerank(query: str, documents: list[Document], top_n: int = 3) -> list[Docume
     return [doc for doc, _ in ranked[:top_n]]
 
 
+
 def generate_answer(query: str, store=None) -> dict:
-    retrieved = hybrid_retrieve(query, store=store)
-    relevant = rerank(query, retrieved)
-
-    if not relevant:
-        return {
-            "answer": "I do not have enough information in the provided documents.",
-            "sources": [],
-        }
-
-    context_parts = []
+    """Local extractive answers, scoped to the supplied workspace store."""
+    store = store if store is not None else get_vector_store()
+    corpus = store.get(include=["documents", "metadatas"])
+    docs = corpus.get("documents") or []
+    metas = corpus.get("metadatas") or [{} for _ in docs]
+    stop = set("a an the is are was were of in on to for and or what which who how when where does do did this that document documents please tell me about can you it".split())
+    terms = set(tokenize(query)) - stop
+    summary = bool(re.search(r"\b(summari[sz]e|summary|overview|summarisation|summarization)\b", query.lower()))
+    candidates = []
+    seen = set()
+    for index, (content, meta) in enumerate(zip(docs, metas)):
+        for sentence in re.split(r"(?<=[.!?])\s+|\n+", content):
+            sentence = " ".join(sentence.split())
+            words = set(tokenize(sentence))
+            if not words or sentence.casefold() in seen:
+                continue
+            seen.add(sentence.casefold())
+            overlap = len(terms & words)
+            if summary or overlap:
+                candidates.append((overlap, index, sentence, meta or {}))
+    if not candidates:
+        return {"answer": "I do not have enough information in the provided documents.", "sources": []}
+    if summary:
+        # Prefer one substantive excerpt per chunk before filling remaining slots.
+        ranked = sorted(candidates, key=lambda c: (-len(c[2].split()), c[1]))
+        selected = []
+        used = set()
+        for item in ranked:
+            if item[1] not in used:
+                selected.append(item)
+                used.add(item[1])
+            if len(selected) == 5:
+                break
+        selected.sort(key=lambda c: c[1])
+    else:
+        selected = sorted(candidates, key=lambda c: (-c[0], c[1]))[:3]
     sources = []
-    for index, doc in enumerate(relevant, start=1):
-        name = doc.metadata.get("document_name") or doc.metadata.get("source") or "Unknown document"
-        page = doc.metadata.get("page", doc.metadata.get("page_number"))
-        page_label = str(int(page) + 1) if isinstance(page, (int, float)) else str(page or "unknown")
-        snippet = doc.page_content.strip()
-        context_parts.append(f"[Source {index}: {name}, page {page_label}]\n{snippet}")
-        sources.append({"document": name, "page": page_label, "snippet": snippet})
-
-    system_prompt = """Answer the user's question using ONLY the provided context.
-If the answer is not in the context, state exactly: 'I do not have enough information in the provided documents.'
-Always cite the document name and page number for factual claims.
-Do not invent or use information outside the retrieved context."""
-
-    llm = ChatOpenAI(
-        model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
-        temperature=0,
-        api_key=os.getenv("OPENAI_API_KEY"),
-    )
-
-    context = "\n\n".join(context_parts)
-    response = llm.invoke([
-        ("system", system_prompt),
-        ("human", f"Context:\n{context}\n\nQuestion: {query}"),
-    ])
-
-    return {"answer": response.content, "sources": sources}
+    lines = []
+    for _, _, sentence, meta in selected:
+        name = meta.get("document_name") or meta.get("source") or "Unknown document"
+        page = meta.get("page", meta.get("page_number"))
+        page_label = str(page + 1) if isinstance(page, int) else str(page or "unknown")
+        sources.append({"document": name, "page": page_label, "snippet": sentence})
+        lines.append(f"- {sentence} [{name}, page {page_label}]")
+    heading = "Extractive summary:" if summary else "Relevant excerpts:"
+    return {"answer": heading + "\n" + "\n".join(lines), "sources": sources}
