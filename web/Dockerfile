@@ -10,3 +10,5 @@ COPY web/default.conf.template /etc/nginx/templates/default.conf.template
 ENV PORT=8501
 ENV BACKEND_URL=http://backend.railway.internal:8000
 EXPOSE 8501
+
+ENV NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1
