@@ -4,8 +4,8 @@ from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from ingest import ingest_pdf, ingest_directory
-from rag_pipeline import add_documents, generate_answer
+from backend.ingest import ingest_pdf, ingest_directory
+from backend.rag_pipeline import add_documents, generate_answer
 
 app = FastAPI(title="RAG Document Assistant", version="1.0.0")
 app.add_middleware(
@@ -37,7 +37,7 @@ async def upload_pdf(file: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail="Only PDF files are supported.")
 
     _, uploaded_chunks = ingest_pdf(file)
-    from ingest import PyPDFLoader, RecursiveCharacterTextSplitter
+    from backend.ingest import PyPDFLoader, RecursiveCharacterTextSplitter
     from pathlib import Path
 
     pdf_path = Path(os.getenv("DATA_PATH", "./data")) / Path(file.filename).name
