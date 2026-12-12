@@ -5,7 +5,7 @@ langchain==0.3.25
 langchain-community==0.3.24
 langchain-chroma==0.2.4
 langchain-huggingface==0.2.0
-langchain-openai==0.3.16
+langchain-openai==1.1.14
 chromadb==1.0.13
 pypdf==5.5.0
 sentence-transformers==4.1.0
