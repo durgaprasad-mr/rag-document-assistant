@@ -1,9 +1,10 @@
-import os
+import argparse
 
 from datasets import Dataset
 from ragas import evaluate
 from ragas.metrics import answer_relevancy, context_precision, faithfulness
 
+from .auth import configured_users, workspace_key
 from .rag_pipeline import generate_answer
 
 TEST_CASES = [
@@ -15,13 +16,13 @@ TEST_CASES = [
 ]
 
 
-def run_evaluation():
+def run_evaluation(workspace: str):
     if not TEST_CASES:
         raise RuntimeError("Add 15–20 question/answer examples to TEST_CASES.")
 
     rows = {"question": [], "answer": [], "contexts": [], "ground_truth": []}
     for case in TEST_CASES:
-        result = generate_answer(case["question"])
+        result = generate_answer(case["question"], workspace)
         rows["question"].append(case["question"])
         rows["answer"].append(result["answer"])
         rows["contexts"].append([source["snippet"] for source in result["sources"]])
@@ -36,4 +37,9 @@ def run_evaluation():
 
 
 if __name__ == "__main__":
-    run_evaluation()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--user", required=True, help="Configured workspace user to evaluate.")
+    args = parser.parse_args()
+    if args.user not in configured_users():
+        parser.error("Unknown workspace user.")
+    run_evaluation(workspace_key(args.user))
