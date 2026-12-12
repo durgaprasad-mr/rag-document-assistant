@@ -1,5 +1,8 @@
 import os
 import re
+from collections import Counter
+from functools import lru_cache
+from pathlib import Path
 
 from dotenv import load_dotenv
 from langchain_chroma import Chroma
@@ -16,7 +19,6 @@ RERANKER_MODEL = os.getenv("RERANKER_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-
 CHROMA_PATH = os.getenv("CHROMA_PATH", "./chroma_db")
 
 _embeddings = None
-_vector_store = None
 _reranker = None
 
 
@@ -27,31 +29,53 @@ def get_embeddings():
     return _embeddings
 
 
-def get_vector_store():
-    global _vector_store
-    if _vector_store is None:
-        _vector_store = Chroma(
-            collection_name="documents",
-            embedding_function=get_embeddings(),
-            persist_directory=CHROMA_PATH,
-        )
-    return _vector_store
+@lru_cache(maxsize=128)
+def get_vector_store(workspace: str):
+    return Chroma(
+        collection_name="documents",
+        embedding_function=get_embeddings(),
+        persist_directory=str(Path(CHROMA_PATH) / "users" / workspace),
+    )
 
 
-def add_documents(chunks: list[Document]) -> int:
-    if not chunks:
-        return 0
-    get_vector_store().add_documents(chunks)
-    return len(chunks)
+def add_documents(workspace: str, document_id: str, chunks: list[Document]) -> int:
+    ids = [f"{document_id}:{index}" for index in range(len(chunks))]
+    for chunk in chunks:
+        chunk.metadata["document_id"] = document_id
+    store = get_vector_store(workspace)
+    try:
+        store.add_documents(chunks, ids=ids)
+    except Exception:
+        store.delete(ids=ids)
+        raise
+    return len(ids)
+
+
+def list_documents(workspace: str) -> list[dict]:
+    metadatas = get_vector_store(workspace).get(include=["metadatas"])["metadatas"] or []
+    counts = Counter((item["document_id"], item["document_name"]) for item in metadatas)
+    return [
+        {"document_id": document_id, "filename": filename, "chunks_indexed": count}
+        for (document_id, filename), count in counts.items()
+    ]
+
+
+def delete_document(workspace: str, document_id: str) -> bool:
+    store = get_vector_store(workspace)
+    ids = store.get(where={"document_id": document_id}, include=[])["ids"]
+    if not ids:
+        return False
+    store.delete(ids=ids)
+    return True
 
 
 def tokenize(text: str) -> list[str]:
     return re.findall(r"[\w]+", text.lower())
 
 
-def hybrid_retrieve(query: str, k: int = 12) -> list[Document]:
+def hybrid_retrieve(query: str, workspace: str, k: int = 12) -> list[Document]:
     """Combine Chroma semantic search with BM25 keyword search."""
-    store = get_vector_store()
+    store = get_vector_store(workspace)
     try:
         collection = store._collection
         corpus = collection.get(include=["documents", "metadatas"])
@@ -93,8 +117,8 @@ def rerank(query: str, documents: list[Document], top_n: int = 3) -> list[Docume
     return [doc for doc, _ in ranked[:top_n]]
 
 
-def generate_answer(query: str) -> dict:
-    retrieved = hybrid_retrieve(query)
+def generate_answer(query: str, workspace: str) -> dict:
+    retrieved = hybrid_retrieve(query, workspace)
     relevant = rerank(query, retrieved)
 
     if not relevant:
