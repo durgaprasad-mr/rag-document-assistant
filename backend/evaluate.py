@@ -4,7 +4,7 @@ from datasets import Dataset
 from ragas import evaluate
 from ragas.metrics import answer_relevancy, context_precision, faithfulness
 
-from rag_pipeline import generate_answer
+from .rag_pipeline import generate_answer
 
 TEST_CASES = [
     {
