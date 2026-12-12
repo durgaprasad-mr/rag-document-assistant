@@ -14,6 +14,6 @@ def test_hybrid_retrieval_resolves_keyword_indices():
         Document(page_content="alpha beta", metadata={"page": 0})
     ]
     with patch("backend.rag_pipeline.get_vector_store", return_value=store):
-        results = hybrid_retrieve("alpha", k=2)
+        results = hybrid_retrieve("alpha", "test-workspace", k=2)
     assert len(results) == 2
     assert {doc.page_content for doc in results} == {"alpha beta", "gamma delta"}

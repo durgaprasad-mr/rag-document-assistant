@@ -18,27 +18,60 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-if "messages" not in st.session_state:
-    st.session_state.messages = []
-if "indexed_files" not in st.session_state:
-    st.session_state.indexed_files = {}
+def end_session():
+    st.session_state.pop("workspace_token", None)
+    st.session_state.pop("messages", None)
+
+
+if "workspace_token" not in st.session_state:
+    st.title("Document Intelligence")
+    with st.form("workspace_sign_in"):
+        token = st.text_input("Workspace access token", type="password")
+        if st.form_submit_button("Open workspace"):
+            try:
+                response = requests.get(
+                    f"{BACKEND_URL}/documents",
+                    headers={"Authorization": f"Bearer {token.strip()}"},
+                    timeout=20,
+                )
+                response.raise_for_status()
+                st.session_state.workspace_token = token.strip()
+                st.session_state.messages = []
+                st.rerun()
+            except requests.RequestException:
+                st.error("Could not open the workspace. Check your token and backend settings.")
+    st.stop()
+
+headers = {"Authorization": f"Bearer {st.session_state.workspace_token}"}
+try:
+    response = requests.get(f"{BACKEND_URL}/documents", headers=headers, timeout=20)
+    if response.status_code in (401, 503):
+        end_session()
+        st.rerun()
+    response.raise_for_status()
+    indexed_files = response.json()["documents"]
+except (requests.RequestException, ValueError, KeyError):
+    st.error("Could not load your document library.")
+    st.stop()
 
 with st.sidebar:
     st.title("Document Intelligence")
     st.caption("Workspace / Library")
+    if st.button("Sign out", use_container_width=True):
+        end_session()
+        st.rerun()
     uploaded = st.file_uploader("Upload a PDF", type=["pdf"])
     if uploaded and st.button("Index document", use_container_width=True):
         try:
             with st.spinner("Extracting and indexing..."):
                 response = requests.post(
                     f"{BACKEND_URL}/upload",
+                    headers=headers,
                     files={"file": (uploaded.name, uploaded.getvalue(), "application/pdf")},
                     timeout=120,
                 )
                 response.raise_for_status()
-                result = response.json()
-                st.session_state.indexed_files[result["filename"]] = result.get("chunks_indexed", 0)
-                st.success("Document indexed")
+                st.rerun()
         except (requests.RequestException, ValueError, KeyError) as exc:
             st.error(f"Indexing failed: {exc}")
     if st.button("Clear conversation", use_container_width=True):
@@ -47,15 +80,36 @@ with st.sidebar:
 st.title("Overview")
 st.caption("Analyze documents and explore evidence-backed answers.")
 a, b, c = st.columns(3)
-a.metric("Documents indexed this session", len(st.session_state.indexed_files))
-b.metric("Chunks indexed this session", sum(st.session_state.indexed_files.values()))
+a.metric("Documents in your workspace", len(indexed_files))
+b.metric("Chunks in your workspace", sum(item["chunks_indexed"] for item in indexed_files))
 c.metric("Questions asked", sum(m["role"] == "user" for m in st.session_state.messages))
 
 with st.expander("Document library", expanded=True):
-    if st.session_state.indexed_files:
-        st.dataframe([{"Document": name, "Chunks": count, "Status": "Indexed"} for name, count in st.session_state.indexed_files.items()], hide_index=True, use_container_width=True)
+    if indexed_files:
+        st.dataframe(
+            [{"Document": item["filename"], "Chunks": item["chunks_indexed"]} for item in indexed_files],
+            hide_index=True,
+            use_container_width=True,
+        )
+        with st.form("delete_document"):
+            documents = {item["document_id"]: item["filename"] for item in indexed_files}
+            selection = st.selectbox(
+                "Document to delete", list(documents), index=None,
+                format_func=lambda key: f"{documents[key]} ({key[:8]})",
+            )
+            confirmed = st.checkbox("Permanently remove this document from my workspace")
+            if st.form_submit_button("Delete document") and selection and confirmed:
+                try:
+                    response = requests.delete(
+                        f"{BACKEND_URL}/documents/{selection}", headers=headers, timeout=20,
+                    )
+                    response.raise_for_status()
+                    st.session_state.messages = []
+                    st.rerun()
+                except requests.RequestException:
+                    st.error("Could not delete the document.")
     else:
-        st.info("Upload a PDF to populate your session library.")
+        st.info("Upload a PDF to populate your workspace library.")
 
 st.subheader("Ask your documents")
 def show_message(message):
@@ -76,7 +130,9 @@ if query := st.chat_input("Ask a question about your documents"):
     show_message(user_message)
     try:
         with st.spinner("Retrieving and ranking evidence..."):
-            response = requests.post(f"{BACKEND_URL}/ask", json={"query": query}, timeout=60)
+            response = requests.post(
+                f"{BACKEND_URL}/ask", headers=headers, json={"query": query}, timeout=60,
+            )
             response.raise_for_status()
             result = response.json()
         message = {"role": "assistant", "content": result["answer"], "sources": result.get("sources", [])}
