@@ -11,7 +11,7 @@ def test_workspace_isolation(monkeypatch):
     monkeypatch.setenv("WORKSPACE_KEYS", '{"alice":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","bob":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}')
     client = TestClient(app)
     store = Mock()
-    store.get.return_value = {"metadatas":[]}
+    store.get.return_value = {"ids": [], "metadatas": []}
     with patch("backend.app.workspace_store", return_value=store) as scoped:
         for key in ("a"*32, "b"*32):
             assert client.get("/documents", headers={"Authorization":"Bearer "+key}).status_code == 200
