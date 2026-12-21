@@ -146,12 +146,22 @@ def hybrid_retrieve(query: str, workspace: str, k: int = 12) -> list[Document]:
     )[:k]
     semantic = store.similarity_search(query, k=k)
 
+    def dedupe_key(doc: Document):
+        # BM25 and semantic copies of one chunk can carry slightly
+        # different metadata dicts, so key on identity fields only.
+        return (
+            doc.page_content,
+            doc.metadata.get("document_id"),
+            doc.metadata.get("document_name") or doc.metadata.get("source"),
+            doc.metadata.get("page", doc.metadata.get("page_number")),
+        )
+
     combined = {}
     for index in keyword_ranked:
         doc = candidates[index]
-        combined[(doc.page_content, str(doc.metadata))] = doc
+        combined[dedupe_key(doc)] = doc
     for doc in semantic:
-        combined.setdefault((doc.page_content, str(doc.metadata)), doc)
+        combined.setdefault(dedupe_key(doc), doc)
 
     return list(combined.values())[: k * 2]
 

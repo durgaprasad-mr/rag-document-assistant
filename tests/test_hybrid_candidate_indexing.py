@@ -45,3 +45,14 @@ def test_semantic_results_still_included_without_keyword_match():
     with patch("backend.rag_pipeline.get_vector_store", return_value=store):
         results = hybrid_retrieve("unrelated", "test-workspace", k=2)
     assert [doc.page_content for doc in results] == ["gamma delta"]
+
+
+def test_same_chunk_from_bm25_and_semantic_is_not_duplicated():
+    # Real Chroma copies can differ in extra metadata keys.
+    store = make_store(
+        ["alpha beta"],
+        [Document(page_content="alpha beta", metadata={"page": 0, "extra": "x"})],
+    )
+    with patch("backend.rag_pipeline.get_vector_store", return_value=store):
+        results = hybrid_retrieve("alpha", "test-workspace", k=2)
+    assert [doc.page_content for doc in results] == ["alpha beta"]
