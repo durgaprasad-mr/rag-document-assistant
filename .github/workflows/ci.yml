@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.11', '3.12']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      # Lightweight subset of requirements.txt: everything the test suite
+      # imports. The heavy model stack (sentence-transformers, Streamlit,
+      # RAGAS) is imported lazily and not needed to run tests, so CI stays
+      # fast and never downloads models.
+      - name: Install test dependencies
+        run: |
+          python -m pip install -U pip
+          python -m pip install \
+            fastapi==0.115.12 uvicorn==0.34.2 \
+            langchain-community==0.3.24 langchain-chroma==0.2.4 \
+            langchain-core==0.3.86 langchain-text-splitters==0.3.11 \
+            chromadb==1.0.13 pypdf==5.5.0 rank-bm25==0.2.2 \
+            python-dotenv==1.1.0 python-multipart==0.0.20 \
+            httpx==0.28.1 pytest==8.3.5 flake8
+      - name: Check syntax and undefined names
+        run: python -m flake8 backend tests frontend --count --select=E9,F63,F7,F82 --show-source --statistics
+      - name: Run tests
+        run: python -m pytest -q
+      - name: Retrieval evaluation (synthetic, lexical only)
+        run: python -m backend.retrieval_eval
