@@ -1,0 +1,17 @@
+# Secrets and local state must never be baked into an image layer.
+.env
+.env.*
+!env.example
+.git
+.gitignore
+.venv
+venv
+__pycache__
+*.py[cod]
+.pytest_cache
+chroma_db
+uploaded_docs
+data/*
+!data/.gitkeep
+.streamlit/secrets.toml
+*.log

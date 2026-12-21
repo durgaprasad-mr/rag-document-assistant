@@ -46,8 +46,8 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(rag_pipeline, "get_embeddings", lambda: embeddings)
     monkeypatch.setattr(rag_pipeline, "rerank", lambda query, documents: documents)
     monkeypatch.setattr(
-        rag_pipeline, "ChatOpenAI",
-        lambda **kwargs: SimpleNamespace(
+        rag_pipeline, "get_llm",
+        lambda: SimpleNamespace(
             invoke=lambda messages: SimpleNamespace(content=messages[1][1])
         ),
     )

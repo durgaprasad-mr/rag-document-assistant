@@ -8,18 +8,46 @@ from pydantic import BaseModel
 from pypdf.errors import PyPdfError
 
 from .auth import authenticated_workspace
-from .ingest import ingest_pdf
-from .rag_pipeline import add_documents, delete_document, generate_answer, list_documents
+from .ingest import UploadTooLargeError, ingest_pdf
+from .rag_pipeline import (
+    AnswerUnavailableError,
+    add_documents,
+    delete_document,
+    generate_answer,
+    list_documents,
+)
 
 Workspace = Annotated[str, Depends(authenticated_workspace)]
 
-app = FastAPI(title="RAG Document Assistant", version="1.0.0")
+DEFAULT_ALLOWED_ORIGINS = "http://localhost:8501,http://127.0.0.1:8501"
+DEFAULT_MAX_UPLOAD_MB = 25
+
+
+def allowed_origins() -> list[str]:
+    """CORS origins from ALLOWED_ORIGINS, defaulting to the local Streamlit UI.
+
+    A wildcard is never the default: set ALLOWED_ORIGINS explicitly (comma
+    separated) when the UI is served from another origin.
+    """
+    raw = os.getenv("ALLOWED_ORIGINS", DEFAULT_ALLOWED_ORIGINS)
+    return [origin.strip() for origin in raw.split(",") if origin.strip()]
+
+
+def max_upload_bytes() -> int:
+    try:
+        megabytes = float(os.getenv("MAX_UPLOAD_MB", str(DEFAULT_MAX_UPLOAD_MB)))
+    except ValueError:
+        megabytes = DEFAULT_MAX_UPLOAD_MB
+    return max(1, int(megabytes * 1024 * 1024))
+
+
+app = FastAPI(title="DocIntel — RAG Document Assistant", version="1.0.0")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[origin.strip() for origin in os.getenv("ALLOWED_ORIGINS", "*").split(",")],
+    allow_origins=allowed_origins(),
     allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 
@@ -38,8 +66,19 @@ def upload_pdf(workspace: Workspace, file: UploadFile = File(...)):
     if not filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are supported.")
 
+    limit = max_upload_bytes()
+    too_large = HTTPException(
+        status_code=413,
+        detail=f"PDF is too large. The upload limit is {limit // (1024 * 1024)} MB "
+        "(set MAX_UPLOAD_MB to change it).",
+    )
+    if file.size is not None and file.size > limit:
+        raise too_large
+
     try:
-        chunks = ingest_pdf(file, filename)
+        chunks = ingest_pdf(file, filename, max_bytes=limit)
+    except UploadTooLargeError:
+        raise too_large from None
     except (PyPdfError, ValueError):
         raise HTTPException(
             status_code=400, detail="The PDF could not be read or contains no text."
@@ -60,7 +99,10 @@ def ask(request: AskRequest, workspace: Workspace):
     query = request.query.strip()
     if not query:
         raise HTTPException(status_code=400, detail="Query cannot be empty.")
-    return generate_answer(query, workspace)
+    try:
+        return generate_answer(query, workspace)
+    except AnswerUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
 
 
 @app.get("/documents")
