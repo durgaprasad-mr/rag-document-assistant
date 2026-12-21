@@ -1,3 +1,5 @@
+import hashlib
+import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -34,8 +36,15 @@ def ingest_pdf(
                 output.write(chunk)
         documents = PyPDFLoader(str(path)).load()
 
-    splitter = RecursiveCharacterTextSplitter(chunk_size=700, chunk_overlap=100)
-    chunks = splitter.split_documents(documents)
+    # Sentence-aware separators: prefer breaking at paragraph, line, then
+    # sentence boundaries so a chunk rarely starts mid-sentence, which
+    # keeps both embeddings and quoted snippets coherent.
+    splitter = RecursiveCharacterTextSplitter(
+        chunk_size=700,
+        chunk_overlap=100,
+        separators=["\n\n", "\n", ". ", " ", ""],
+    )
+    chunks = _clean_chunks(splitter.split_documents(documents))
     if not chunks:
         raise ValueError("The PDF contained no readable text.")
 
@@ -43,3 +52,24 @@ def ingest_pdf(
         chunk.metadata["source"] = filename
         chunk.metadata["document_name"] = filename
     return chunks
+
+
+def _clean_chunks(chunks: list[Document]) -> list[Document]:
+    """Drop whitespace-only and exact-duplicate chunks.
+
+    Repeated headers/footers and boilerplate pages otherwise index the
+    same text many times, crowding retrieval with copies of one chunk.
+    The first occurrence is kept, so its page number is the one cited.
+    """
+    seen: set[str] = set()
+    cleaned = []
+    for chunk in chunks:
+        normalised = re.sub(r"\s+", " ", chunk.page_content).strip().lower()
+        if not normalised:
+            continue
+        digest = hashlib.sha256(normalised.encode("utf-8")).hexdigest()
+        if digest in seen:
+            continue
+        seen.add(digest)
+        cleaned.append(chunk)
+    return cleaned

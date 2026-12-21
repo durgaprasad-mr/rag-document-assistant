@@ -1,5 +1,8 @@
+import hashlib
+import logging
 import os
 import re
+import threading
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
@@ -7,6 +10,10 @@ from pathlib import Path
 from dotenv import load_dotenv
 from langchain_core.documents import Document
 from rank_bm25 import BM25Okapi
+
+from .retrieval import reciprocal_rank_fusion, tokenize
+
+logger = logging.getLogger(__name__)
 
 load_dotenv()
 
@@ -56,9 +63,15 @@ def get_llm():
         )
     from langchain_openai import ChatOpenAI
 
+    try:
+        timeout = float(os.getenv("OPENAI_TIMEOUT_S", "30"))
+    except ValueError:
+        timeout = 30.0
     return ChatOpenAI(
         model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
         temperature=0,
+        timeout=max(1.0, timeout),
+        max_retries=2,
         api_key=api_key,
     )
 
@@ -73,6 +86,8 @@ def add_documents(workspace: str, document_id: str, chunks: list[Document]) -> i
     except Exception:
         store.delete(ids=ids)
         raise
+    finally:
+        _invalidate_corpus(workspace)
     return len(ids)
 
 
@@ -102,27 +117,40 @@ def delete_document(workspace: str, document_id: str) -> bool:
     if not ids:
         return False
     store.delete(ids=ids)
+    _invalidate_corpus(workspace)
     return True
 
 
-def tokenize(text: str) -> list[str]:
-    return re.findall(r"[\w]+", text.lower())
+# BM25 corpus cache: rebuilding the index meant fetching every chunk from
+# Chroma and re-tokenising the whole workspace on every question. The
+# cache is keyed by a fingerprint of the chunk ids, so it is reused only
+# while the workspace is unchanged, and add/delete invalidate it eagerly.
+_corpus_cache: dict[str, tuple[str, list[Document], BM25Okapi, list[set]]] = {}
+_corpus_lock = threading.Lock()
 
 
-def hybrid_retrieve(query: str, workspace: str, k: int = 12) -> list[Document]:
-    """Combine Chroma semantic search with BM25 keyword search."""
-    store = get_vector_store(workspace)
+def _invalidate_corpus(workspace: str) -> None:
+    with _corpus_lock:
+        _corpus_cache.pop(workspace, None)
+
+
+def _workspace_corpus(store, workspace: str):
+    """(candidate documents, BM25 index) for a workspace, cached by ids."""
     try:
-        collection = store._collection
-        corpus = collection.get(include=["documents", "metadatas"])
+        ids = store._collection.get(include=[])["ids"]
     except Exception:
-        return store.similarity_search(query, k=k)
+        ids = None
+    fingerprint = None
+    if ids is not None:
+        fingerprint = hashlib.sha256("\x00".join(sorted(ids)).encode()).hexdigest()
+        with _corpus_lock:
+            cached = _corpus_cache.get(workspace)
+        if cached and cached[0] == fingerprint:
+            return cached[1], cached[2], cached[3]
 
+    corpus = store._collection.get(include=["documents", "metadatas"])
     documents = corpus.get("documents") or []
     metadatas = corpus.get("metadatas") or []
-    if not documents:
-        return []
-
     candidates = [
         Document(
             page_content=text,
@@ -130,40 +158,75 @@ def hybrid_retrieve(query: str, workspace: str, k: int = 12) -> list[Document]:
         )
         for index, text in enumerate(documents)
     ]
-    tokenized_corpus = [tokenize(doc.page_content) for doc in candidates]
-    bm25 = BM25Okapi(tokenized_corpus)
-    keyword_scores = bm25.get_scores(tokenize(query))
+    if not candidates:
+        return [], None, []
+    tokenized = [tokenize(doc.page_content) for doc in candidates]
+    index = BM25Okapi(tokenized)
+    token_sets = [set(tokens) for tokens in tokenized]
+    if fingerprint is not None:
+        with _corpus_lock:
+            _corpus_cache[workspace] = (fingerprint, candidates, index, token_sets)
+    return candidates, index, token_sets
 
-    # Only chunks that actually match a query term are keyword candidates:
-    # a chunk sharing no term with the query scores exactly 0 and would
-    # otherwise crowd the reranker with irrelevant context. (Matching
-    # chunks can score slightly negative in a tiny corpus where the term
-    # appears in most documents, so the test is != 0, not > 0.)
-    keyword_ranked = sorted(
-        (i for i in range(len(candidates)) if keyword_scores[i] != 0),
-        key=lambda i: keyword_scores[i],
-        reverse=True,
-    )[:k]
+
+def _dedupe_key(doc: Document):
+    # BM25 and semantic copies of one chunk can carry slightly different
+    # metadata dicts, so key on identity fields only.
+    return (
+        doc.page_content,
+        doc.metadata.get("document_id"),
+        doc.metadata.get("document_name") or doc.metadata.get("source"),
+        doc.metadata.get("page", doc.metadata.get("page_number")),
+    )
+
+
+def hybrid_retrieve(query: str, workspace: str, k: int = 12) -> list[Document]:
+    """Combine Chroma semantic search with BM25 keyword search.
+
+    The two rankings are merged with reciprocal rank fusion: BM25 scores
+    and vector similarities are not on a comparable scale, and a chunk
+    found by both retrievers should outrank one found by only one.
+    """
+    if k <= 0:
+        return []
+    store = get_vector_store(workspace)
+    try:
+        candidates, index, token_sets = _workspace_corpus(store, workspace)
+    except Exception:
+        logger.exception("BM25 corpus unavailable; falling back to semantic search")
+        return store.similarity_search(query, k=k)
+    if not candidates:
+        return []
+
+    keyword_ranked: list[int] = []
+    query_tokens = tokenize(query)
+    if query_tokens and index is not None:
+        scores = index.get_scores(query_tokens)
+        # Only chunks sharing a query term are keyword candidates, so
+        # non-matches cannot crowd the reranker. Candidacy is overlap,
+        # not score sign: in a tiny corpus a matching chunk can score
+        # exactly 0 (term in half the chunks) or negative.
+        query_set = set(query_tokens)
+        keyword_ranked = sorted(
+            (i for i in range(len(candidates)) if query_set & token_sets[i]),
+            key=lambda i: scores[i],
+            reverse=True,
+        )[:k]
     semantic = store.similarity_search(query, k=k)
 
-    def dedupe_key(doc: Document):
-        # BM25 and semantic copies of one chunk can carry slightly
-        # different metadata dicts, so key on identity fields only.
-        return (
-            doc.page_content,
-            doc.metadata.get("document_id"),
-            doc.metadata.get("document_name") or doc.metadata.get("source"),
-            doc.metadata.get("page", doc.metadata.get("page_number")),
-        )
-
-    combined = {}
-    for index in keyword_ranked:
-        doc = candidates[index]
-        combined[dedupe_key(doc)] = doc
+    by_key: dict = {}
+    for i in keyword_ranked:
+        by_key.setdefault(_dedupe_key(candidates[i]), candidates[i])
     for doc in semantic:
-        combined.setdefault(dedupe_key(doc), doc)
+        by_key.setdefault(_dedupe_key(doc), doc)
 
-    return list(combined.values())[: k * 2]
+    fused = reciprocal_rank_fusion(
+        [
+            [_dedupe_key(candidates[i]) for i in keyword_ranked],
+            [_dedupe_key(doc) for doc in semantic],
+        ]
+    )
+    return [by_key[key] for key, _ in fused[: k * 2]]
 
 
 def rerank(query: str, documents: list[Document], top_n: int = 3) -> list[Document]:
@@ -177,12 +240,26 @@ def rerank(query: str, documents: list[Document], top_n: int = 3) -> list[Docume
     pairs = [(query, doc.page_content) for doc in documents]
     scores = _reranker.predict(pairs)
     ranked = sorted(zip(documents, scores), key=lambda item: item[1], reverse=True)
+    # Optional abstention gate: if even the best chunk scores below
+    # RERANK_MIN_SCORE, return nothing so the caller answers "not in the
+    # documents" instead of grounding an answer in irrelevant context.
+    # Unset by default because the right threshold depends on the corpus;
+    # calibrate it on your own questions before enabling.
+    raw_threshold = os.getenv("RERANK_MIN_SCORE", "").strip()
+    if raw_threshold:
+        try:
+            threshold = float(raw_threshold)
+        except ValueError:
+            logger.warning("Ignoring non-numeric RERANK_MIN_SCORE=%r", raw_threshold)
+        else:
+            if ranked and float(ranked[0][1]) < threshold:
+                return []
     return [doc for doc, _ in ranked[:top_n]]
 
 
-def generate_answer(query: str, workspace: str) -> dict:
+def generate_answer(query: str, workspace: str, top_k: int = 3) -> dict:
     retrieved = hybrid_retrieve(query, workspace)
-    relevant = rerank(query, retrieved)
+    relevant = rerank(query, retrieved, top_n=top_k)
 
     if not relevant:
         return {
@@ -202,7 +279,7 @@ def generate_answer(query: str, workspace: str) -> dict:
 
     system_prompt = """Answer the user's question using ONLY the provided context.
 If the answer is not in the context, state exactly: 'I do not have enough information in the provided documents.'
-Always cite the document name and page number for factual claims.
+Cite every factual claim with the source marker it came from, like [1] or [2].
 Do not invent or use information outside the retrieved context."""
 
     llm = get_llm()
@@ -213,4 +290,32 @@ Do not invent or use information outside the retrieved context."""
         ("human", f"Context:\n{context}\n\nQuestion: {query}"),
     ])
 
-    return {"answer": response.content, "sources": sources}
+    return {"answer": enforce_citations(str(response.content), sources), "sources": sources}
+
+
+ABSTENTION = "I do not have enough information in the provided documents."
+
+
+def enforce_citations(answer: str, sources: list[dict]) -> str:
+    """Make sure a grounded answer actually points at its sources.
+
+    The prompt asks for [n] markers, but models sometimes omit them or
+    invent markers beyond the retrieved set. Invalid markers are removed;
+    if no valid marker remains (and the answer is not the abstention),
+    a deterministic source list is appended so the reader can still
+    verify the answer against document + page.
+    """
+    if not sources or ABSTENTION in answer:
+        return answer
+
+    def _keep(match: re.Match) -> str:
+        return match.group(0) if 1 <= int(match.group(1)) <= len(sources) else ""
+
+    cleaned = re.sub(r"\[(\d+)\]", _keep, answer)
+    if re.search(r"\[\d+\]", cleaned):
+        return cleaned
+    listing = "; ".join(
+        f"[{i}] {source['document']}, page {source['page']}"
+        for i, source in enumerate(sources, start=1)
+    )
+    return f"{cleaned.rstrip()}\n\nSources: {listing}"

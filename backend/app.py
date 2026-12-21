@@ -1,10 +1,11 @@
+import logging
 import os
 from typing import Annotated
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, File, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from pypdf.errors import PyPdfError
 
 from .auth import authenticated_workspace
@@ -52,7 +53,9 @@ app.add_middleware(
 
 
 class AskRequest(BaseModel):
-    query: str
+    query: str = Field(max_length=2000)
+    # How many reranked chunks ground the answer.
+    top_k: int = Field(default=3, ge=1, le=10)
 
 
 @app.get("/health")
@@ -100,9 +103,17 @@ def ask(request: AskRequest, workspace: Workspace):
     if not query:
         raise HTTPException(status_code=400, detail="Query cannot be empty.")
     try:
-        return generate_answer(query, workspace)
+        return generate_answer(query, workspace, top_k=request.top_k)
     except AnswerUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from None
+    except Exception:
+        # Upstream LLM/vector-store failures are a 502 with a plain
+        # message; details go to the server log, not to the client.
+        logging.getLogger(__name__).exception("Answer generation failed")
+        raise HTTPException(
+            status_code=502,
+            detail="Answer generation failed. Please try again.",
+        ) from None
 
 
 @app.get("/documents")

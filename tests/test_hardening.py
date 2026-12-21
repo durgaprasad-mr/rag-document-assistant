@@ -68,7 +68,7 @@ def test_missing_openai_key_is_503_not_500(authed_client, monkeypatch):
         metadata={"document_name": "notes.pdf", "page": 0},
     )
     monkeypatch.setattr(rag_pipeline, "hybrid_retrieve", lambda q, w: [doc])
-    monkeypatch.setattr(rag_pipeline, "rerank", lambda q, docs: docs)
+    monkeypatch.setattr(rag_pipeline, "rerank", lambda q, docs, top_n=3: docs)
     response = authed_client.post(
         "/ask", headers=ALICE, json={"query": "what does it say?"}
     )

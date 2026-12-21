@@ -44,7 +44,7 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(rag_pipeline, "CHROMA_PATH", str(tmp_path))
     embeddings = DeterministicFakeEmbedding(size=8)
     monkeypatch.setattr(rag_pipeline, "get_embeddings", lambda: embeddings)
-    monkeypatch.setattr(rag_pipeline, "rerank", lambda query, documents: documents)
+    monkeypatch.setattr(rag_pipeline, "rerank", lambda query, documents, top_n=3: documents)
     monkeypatch.setattr(
         rag_pipeline, "get_llm",
         lambda: SimpleNamespace(
