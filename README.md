@@ -38,7 +38,7 @@ Built for things like college syllabi, policies, manuals, and guides where
    appended. An optional `RERANK_MIN_SCORE` gate makes the system abstain
    when even the best chunk is a weak match.
 
-## Quickstart
+## Quick start
 
 You need Python 3.11+ and an **OpenAI API key** for answering questions
 (embeddings and reranking run locally; see [Limitations](#limitations)).
@@ -165,7 +165,7 @@ test dataset.
 
 ## Limitations
 
-Honest scope, so you know what this is and is not:
+Scope, so you know what this is and is not:
 
 - **Answers need a paid OpenAI key.** Embeddings and reranking are local
   and free, but answer generation calls OpenAI (`gpt-4o-mini` by default),
