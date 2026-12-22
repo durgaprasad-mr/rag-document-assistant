@@ -1,13 +1,9 @@
 # DocIntel — RAG Document Assistant
 
-[![Python 3.11](https://img.shields.io/badge/Python-3.11-2563eb)](https://www.python.org/)
-[![FastAPI](https://img.shields.io/badge/API-FastAPI-2563eb)](https://fastapi.tiangolo.com/)
-[![Streamlit](https://img.shields.io/badge/UI-Streamlit-2563eb)](https://streamlit.io/)
-[![ChromaDB](https://img.shields.io/badge/Vector%20store-ChromaDB-2563eb)](https://www.trychroma.com/)
-[![Hybrid search](https://img.shields.io/badge/Search-BM25%20%2B%20vector-2563eb)](#how-it-works)
-[![Reranking](https://img.shields.io/badge/Rerank-cross--encoder-2563eb)](#how-it-works)
+[![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/API-FastAPI-009688)](https://fastapi.tiangolo.com/)
 [![CI](https://github.com/durgaprasad-mr/rag-document-assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/durgaprasad-mr/rag-document-assistant/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-2563eb)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-2ea44f)](LICENSE)
 
 Ask questions over your own PDFs and get answers that cite the document and
 page they came from. Each user gets a private workspace: you upload PDFs,
