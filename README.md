@@ -13,6 +13,10 @@ if the answer is not in them, it says so instead of guessing.
 Built for things like college syllabi, policies, manuals, and guides where
 "which page says that?" matters as much as the answer.
 
+## Live demo
+
+![DocIntel live demo](docs/live-demo.gif)
+
 ## How it works
 
 ![How DocIntel works: upload a PDF, chunk and embed it, retrieve with hybrid BM25 + vector search, then rerank and answer with page citations](docs/how-it-works.gif)
